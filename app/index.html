@@ -370,7 +370,7 @@ footer{max-width:1120px;margin:0 auto;padding:0 20px 28px;color:var(--ink-2);fon
   </aside>
 </main>
 
-<footer>Demo with a mock insurer. Officers decide payouts, never the AI. Built on Gemini Enterprise and the Gemini Live API.</footer>
+<footer>Demo with a mock insurer. Officers decide payouts, never the AI. Voice app built on the Gemini Live API. KisanClaim also runs as an agent inside Gemini Enterprise.</footer>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -571,6 +571,11 @@ function onTool(m){
   }
 }
 
+function onPhoto(r){
+  if(r.error){setField('photo','Could not check');addStep('Photo check failed');return;}
+  if(r.ok){setField('photo','Checked: damage visible');stepDone('photo');addStep('Checked the photo: '+(r.what_i_see||'crop damage seen'));}
+  else{setField('photo','Unclear: send a clearer one');addStep('Photo not clear: '+(r.advice||r.what_i_see||'try again'));}
+}
 /* ---------- audio out ---------- */
 function stopPlayback(){srcs.forEach(s=>{try{s.stop()}catch(e){}});srcs=[];nextT=0;agentLvl=0;}
 function play(buf){
@@ -667,6 +672,7 @@ async function connect(withMic){
       newCaption=true;chunkLog('user',m.text);
     }else if(m.type==='turn_complete'){endTurn();newCaption=true;}
     else if(m.type==='interrupted'){stopPlayback();}
+    else if(m.type==='photo'){onPhoto(m.result||{});}
     else if(m.type==='tool'){endTurn();onTool(m);}
     else if(m.type==='error'){note('err',m.text+'  Tap the sun to try again.');setStatus('Problem','err');}
   };
@@ -683,7 +689,7 @@ function teardown(){
   try{ctxOut&&ctxOut.close();}catch(e){}
   proc=null;stream=null;ctxIn=null;ctxOut=null;micAn=null;outAn=null;ws=null;
   enableLive(false);setOrb('idle');
-  setStatus(hadError?'Problem':'Ready',hadError?'err':'idle');
+  setStatus(hadError?'Problem':'Ready',hadError?'err':'idle');newCaption=true;
   endTurn();
 }
 
@@ -694,7 +700,7 @@ async function toggleVideo(){
   catch(e){note('err','The camera is blocked. Allow it in your browser address bar.');return;}
   const v=$('cam');v.srcObject=vStream;$('vf').hidden=false;
   $('vidBtn').classList.add('on');$('vidBtn').setAttribute('aria-pressed','true');
-  setField('photo','Showing on video');stepDone('photo');
+  setField('photo','Showing on video');
   vTimer=setInterval(()=>{
     if(!ws||ws.readyState!==1||!v.videoWidth)return;
     const sc=Math.min(1,768/Math.max(v.videoWidth,v.videoHeight));
@@ -720,7 +726,7 @@ $('file').onchange=e=>{
     const li=document.createElement('li');li.className='user';
     const th=document.createElement('img');th.src=url;th.alt='Photo of the field you sent';li.appendChild(th);
     $('log').appendChild(li);$('log').scrollTop=1e9;endTurn();
-    setField('photo','Photo sent');stepDone('photo');
+    setField('photo','Checking the photo...');
     sendJSON({type:'image',data:url.split(',')[1],mime:'image/jpeg'});
     URL.revokeObjectURL(img.src);
   };

@@ -53,6 +53,8 @@ TOOLS = [types.Tool(function_declarations=[
           "location": S("STRING"), "cause": S("STRING"),
           "photo_verified": S("BOOLEAN", "true only if a real photo of crop damage was shown and checked")},
          ["farmer_name", "crop", "acres", "location", "cause", "photo_verified"]),
+    decl("check_field_photo", "Check the latest photo or video frame of the field for crop damage.",
+         {"note": S("STRING", "optional")}, []),
     decl("get_claim_status", "Get the status of a claim by ID.",
          {"claim_id": S("STRING")}, ["claim_id"]),
     decl("handoff_to_officer", "Pass the case to a human agriculture officer.",
@@ -77,7 +79,20 @@ take it. If the farmer only says a photo was sent but none is visible, continue 
 photo_verified to false.
 Repeat the details back and get a yes, then call submit_claim and read out the claim ID slowly.
 If asked for status, call get_claim_status. For large losses, unsure answers or missing policy,
-call handoff_to_officer. Never promise or decide any payout amount."""
+call handoff_to_officer. Never promise or decide any payout amount.
+
+PHOTO OR VIDEO
+When a photo is sent you get a message starting with 'PHOTO CHECK:' holding the result of a real image
+check. Trust it. If ok is true, say in one short sentence what it saw (what_i_see) and move on.
+If ok is false, kindly ask for a clearer picture and use its advice, for example come closer, hold the
+phone steady, or show the damaged part in daylight. If the farmer shows the field on video, call
+check_field_photo once and use the result the same way. Never say a photo is fine without a result.
+If the farmer cannot send any picture, carry on; the claim is then marked for an officer to verify.
+Do not set photo_verified yourself, the system fills it in.
+
+FINISHING
+Then file the claim.
+"""
 
 def make_config():
     return types.LiveConnectConfig(
@@ -87,6 +102,36 @@ def make_config():
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),
     )
+
+VERIFY_TRIES = [("us-central1", "gemini-2.5-flash"), ("global", "gemini-2.5-flash"), ("global", "gemini-3.5-flash")]
+_vclients = {}
+
+def verify_image(raw):
+    prompt = ("You check photos for a crop insurance helper in India. Look at the picture and answer ONLY with JSON: "
+              '{"is_field": true or false, "damage_visible": true or false, "confidence": number 0 to 1, '
+              '"quality": "clear" or "blurry" or "dark", "what_i_see": "one short sentence", '
+              '"advice": "one short sentence on how to take a better photo if unclear, else empty"}. '
+              "is_field means crops or farmland are visible. damage_visible means flattened, broken, flooded, "
+              "burnt or wilted crop. Never guess.")
+    last = ""
+    for loc, model in VERIFY_TRIES:
+        try:
+            c = _vclients.get(loc)
+            if c is None:
+                c = genai.Client(vertexai=True, project=PROJECT, location=loc)
+                _vclients[loc] = c
+            r = c.models.generate_content(
+                model=model,
+                contents=[types.Part.from_bytes(data=raw, mime_type="image/jpeg"), prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0))
+            d = json.loads(r.text.strip().strip("`").replace("json\n", "", 1))
+            conf = float(d.get("confidence") or 0)
+            d["ok"] = bool(d.get("is_field")) and bool(d.get("damage_visible")) and conf >= 0.6 and d.get("quality") != "blurry"
+            d["model"] = model
+            return d
+        except Exception as e:
+            last = ("%s: %s" % (type(e).__name__, e))[:200]
+    return {"ok": False, "error": last}
 
 def run_tool(name, args):
     fn = TOOL_FUNCS.get(name)
@@ -109,6 +154,7 @@ async def claims():
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
+    state = {"img": None, "frame": None, "ok": False}
 
     async def send(obj):
         try:
@@ -133,13 +179,18 @@ async def ws_endpoint(ws: WebSocket):
                         if d["type"] == "text":
                             await session.send_realtime_input(text=d["text"])
                         elif d["type"] == "frame":
+                            state["frame"] = base64.b64decode(d["data"])
                             await session.send_realtime_input(
                                 video=types.Blob(data=base64.b64decode(d["data"]), mime_type="image/jpeg"))
                         elif d["type"] == "image":
+                            raw = base64.b64decode(d["data"])
+                            state["img"] = raw
                             await session.send_realtime_input(
-                                video=types.Blob(data=base64.b64decode(d["data"]),
-                                                 mime_type=d.get("mime", "image/jpeg")))
-                            await session.send_realtime_input(text="The farmer attached a photo of the field.")
+                                video=types.Blob(data=raw, mime_type=d.get("mime", "image/jpeg")))
+                            res = await asyncio.to_thread(verify_image, raw)
+                            state["ok"] = bool(res.get("ok"))
+                            await send({"type": "photo", "result": res})
+                            await session.send_realtime_input(text="PHOTO CHECK: " + json.dumps(res))
 
             async def from_gemini():
                 while True:
@@ -159,7 +210,19 @@ async def ws_endpoint(ws: WebSocket):
                         if r.tool_call:
                             resps = []
                             for fc in r.tool_call.function_calls:
-                                res = run_tool(fc.name, fc.args or {})
+                                args = dict(fc.args or {})
+                                if fc.name == "check_field_photo":
+                                    raw = state.get("frame") or state.get("img")
+                                    if raw:
+                                        res = await asyncio.to_thread(verify_image, raw)
+                                        state["ok"] = bool(res.get("ok"))
+                                        await send({"type": "photo", "result": res})
+                                    else:
+                                        res = {"ok": False, "error": "no picture received yet"}
+                                else:
+                                    if fc.name == "submit_claim":
+                                        args["photo_verified"] = bool(state.get("ok"))
+                                    res = await asyncio.to_thread(run_tool, fc.name, args)
                                 await send({"type": "tool", "name": fc.name, "result": res})
                                 resps.append(types.FunctionResponse(id=fc.id, name=fc.name, response=res))
                             await session.send_tool_response(function_responses=resps)
