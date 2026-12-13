@@ -9,3 +9,5 @@ kisanclaim_tmp*/
 .DS_Store
 .adk/
 app/patch_*.py
+.adk/
+app/patch_*.py
