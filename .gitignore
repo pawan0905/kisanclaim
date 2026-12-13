@@ -11,3 +11,5 @@ kisanclaim_tmp*/
 app/patch_*.py
 .adk/
 app/patch_*.py
+.adk/
+app/patch_*.py
