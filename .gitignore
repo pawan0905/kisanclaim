@@ -1,0 +1,11 @@
+.env
+*.env
+__pycache__/
+*.pyc
+venv/
+.venv/
+kisanclaim_tmp*/
+*.log
+.DS_Store
+.adk/
+app/patch_*.py
